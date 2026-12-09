@@ -17,7 +17,8 @@ product_owner: null
 
 # Routes packs.nebari.dev/dask-gateway-pack/ to this pack's Cloudflare
 # Pages project (the dashboard's route generator adds it once this is true).
-docs_site: true
+# Set back to true once the docs deploy to Cloudflare Pages works.
+docs_site: false
 
 nebariapp_integration: full
 
@@ -28,19 +29,15 @@ scope:
   standalone-supported: yes
 
 demo_notes: |
-  Only the gateway REST api is exposed through the shared Envoy Gateway
-  (NebariApp; /api public at the gateway, protected by dask-gateway's own
-  JupyterHub token auth). The upstream chart's Traefik stays deployed but
-  in-cluster only (ClusterIP): it is the scheduler TLS/SNI proxy and
-  dashboard proxy the upstream kube-controller requires. Designed to be
-  installed in the same namespace as the data-science-pack so JupyterHub
-  token auth wires itself up; dashboards render inside JupyterLab via
-  dask-labextension. Off-cluster dask clients are opt-in via
-  schedulerProxy.external (a scheduler-TCP-only LoadBalancer in front of
-  Traefik's dedicated :8786 entrypoint; mTLS end-to-end) — an interim
-  mechanism until nebari-operator#169 (ListenerSet Passthrough listener,
-  per #168/ADR-0011). Externally shareable dashboard URLs remain
-  unsupported until that work lands.
+  Install in the same namespace as data-science-pack so JupyterHub token
+  auth wires itself up; dashboards render in JupyterLab via
+  dask-labextension. Only the gateway REST API is exposed through the
+  shared Envoy Gateway (NebariApp), behind JupyterHub token auth; the
+  upstream Traefik stays in-cluster only. Off-cluster clients are opt-in
+  via schedulerProxy.external (mTLS LoadBalancer), interim until
+  nebari-operator#169. Externally shareable dashboard URLs are not
+  supported yet.
 
-links:
-  docs: https://packs.nebari.dev/dask-gateway-pack/
+# Uncomment once the docs site is deployed (see docs_site above).
+# links:
+#   docs: https://packs.nebari.dev/dask-gateway-pack/
