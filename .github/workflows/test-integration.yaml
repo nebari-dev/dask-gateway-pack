@@ -33,6 +33,11 @@ on:
       - "tests/e2e/**"
       - ".github/ci/**"
       - ".github/workflows/test-integration.yaml"
+  # Weekly, against the latest NIC release instead of the pin, so a platform
+  # release that breaks the pack shows up here and not on the next pull
+  # request. Mondays 06:00 UTC.
+  schedule:
+    - cron: "0 6 * * 1"
   workflow_dispatch:
 
 concurrency:
@@ -48,14 +53,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Pinned rather than tracking `latest`, so a NIC release cannot turn this
-      # job red without a deliberate bump. The action destroys the deployment
-      # in its own post step.
+      # Pinned on pushes and pull requests, so a NIC release cannot turn a
+      # change red without a deliberate bump. The weekly scheduled run uses
+      # the latest release to give early warning instead. The action destroys
+      # the deployment in its own post step.
       - name: Deploy Nebari
         id: nebari
         uses: nebari-dev/deploy-nebari-action@0156325a933300fe42afd63371b30a28ff6678cd # v0.4.0
         with:
-          nic-version: v0.19.0
+          nic-version: ${{ github.event_name == 'schedule' && 'latest' || 'v0.19.0' }}
 
       # Argo CD pulls the chart from this repository at the commit under test
       # and resolves the dask-gateway subchart from helm.dask.org itself. On a
@@ -107,12 +113,20 @@ jobs:
           code=$(status /api/v1/clusters/)
           test "$code" = "401" || { echo "expected 401 on /api/v1/clusters/, got $code"; exit 1; }
 
-          # Root route: redirects to Keycloak (operator SecurityPolicy).
-          loc=$(curl -ks -o /dev/null -w '%{redirect_url}' \
-            --resolve "${host}:443:${GATEWAY}" "https://${host}/")
-          echo "redirect: $loc"
-          echo "$loc" | grep -q "keycloak.${DOMAIN}/realms/nebari/protocol/openid-connect/auth" \
-            || { echo "/ did not redirect to Keycloak"; exit 1; }
+          # Root route: redirects to Keycloak (operator SecurityPolicy). Envoy
+          # applies the policy a moment after the route itself, so poll.
+          want="keycloak.${DOMAIN}/realms/nebari/protocol/openid-connect/auth"
+          for _ in $(seq 1 30); do
+            loc=$(curl -ks -o /dev/null -w '%{redirect_url}' \
+              --resolve "${host}:443:${GATEWAY}" "https://${host}/")
+            case "$loc" in *"$want"*) break ;; esac
+            sleep 5
+          done
+          echo "redirect: $loc (status $(status /))"
+          case "$loc" in
+            *"$want"*) ;;
+            *) echo "/ did not redirect to Keycloak"; exit 1 ;;
+          esac
 
       # Request a cluster and one worker, and leave them running for the
       # attestation below. No compute here: the platform leaves little room on

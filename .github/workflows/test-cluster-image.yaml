@@ -1,0 +1,132 @@
+name: Test (pack cluster image)
+
+# The chart defaults to the upstream dask-gateway image, so test.yaml no
+# longer exercises the image built from images/cluster. This workflow does:
+# it builds that image, runs schedulers, workers and the client on it, and
+# computes, several times over. Each attempt is a fresh cluster and a fresh
+# first worker.
+#
+# The image has a known defect: it drops the scheduler connection when a
+# task is submitted as the first worker joins, which is why it is not the
+# default. While KNOWN_DEFECT is "true" this workflow reports the result in
+# the job summary and as a warning, and does not fail. Set it to "false"
+# once the defect is fixed, so the job guards against it coming back, and
+# before making the pack image the chart default again.
+#
+# It runs when the image changes, and on demand.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "images/**"
+      - ".github/workflows/test-cluster-image.yaml"
+  workflow_dispatch:
+
+concurrency:
+  group: test-cluster-image-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  compute:
+    name: compute on the pack's own image
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      NAMESPACE: test-dg
+      IMAGE_NAME: dask-gateway-pack
+      IMAGE_TAG: ci
+      ATTEMPTS: "4"
+      KNOWN_DEFECT: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the cluster image
+        run: docker build -t "${IMAGE_NAME}:${IMAGE_TAG}" images/cluster
+
+      - name: Create kind cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: pack-test
+
+      - name: Load the image into kind
+        run: kind load docker-image "${IMAGE_NAME}:${IMAGE_TAG}" --name pack-test
+
+      - name: Set up Helm
+        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+
+      - name: Build chart dependencies
+        run: helm repo add dask https://helm.dask.org && helm dependency build chart
+
+      - name: Install chart on the pack image
+        run: |
+          helm install test-dg chart \
+            --create-namespace --namespace "$NAMESPACE" \
+            --set nebariapp.enabled=false \
+            --set dask-gateway.gateway.auth.type=simple \
+            --set dask-gateway.gateway.auth.simple.password=test-password \
+            --set dask-gateway.gateway.backend.image.name="$IMAGE_NAME" \
+            --set dask-gateway.gateway.backend.image.tag="$IMAGE_TAG" \
+            --wait --timeout 5m
+
+      # Traefik picks up the route to the gateway api a moment after the
+      # pods are ready; a client that arrives first gets a 404.
+      - name: Wait for the gateway api through Traefik
+        run: |
+          kubectl port-forward -n "$NAMESPACE" svc/traefik-test-dg-dask-gateway 8080:80 &
+          for _ in $(seq 1 30); do
+            curl -sf http://localhost:8080/api/health && break
+            sleep 3
+          done
+          curl -sf http://localhost:8080/api/health
+          kill %1
+
+      - name: Create a cluster and compute, repeatedly
+        env:
+          GATEWAY_ADDRESS: http://traefik-test-dg-dask-gateway.test-dg
+          PROXY_ADDRESS: tls://traefik-test-dg-dask-gateway.test-dg:8786
+          AUTH_TYPE: simple
+          PASSWORD: test-password
+          COMPUTE: "true"
+          TIMEOUT: "300"
+        run: |
+          failed=0
+          for attempt in $(seq 1 "$ATTEMPTS"); do
+            echo "::group::attempt ${attempt} of ${ATTEMPTS}"
+            if IMAGE="${IMAGE_NAME}:${IMAGE_TAG}" tests/e2e/run-client.sh "$NAMESPACE" "dg-client-${attempt}"; then
+              echo "attempt ${attempt}: passed"
+            else
+              echo "attempt ${attempt}: FAILED"
+              failed=$((failed + 1))
+            fi
+            # A failed client leaves its cluster behind. Remove it, and the
+            # client pod, so the next attempt starts with the whole node.
+            kubectl delete pod "dg-client-${attempt}" -n "$NAMESPACE" --wait=false --ignore-not-found
+            kubectl delete daskclusters --all -n "$NAMESPACE" --wait=false
+            for _ in $(seq 1 40); do
+              [ -z "$(kubectl get daskclusters -n "$NAMESPACE" -o name)" ] && break
+              sleep 3
+            done
+            sleep 15 # let the scheduler and worker pods terminate
+            echo "::endgroup::"
+          done
+
+          result="${failed} of ${ATTEMPTS} compute attempts failed on the pack's own image"
+          echo "$result"
+          echo "### Pack cluster image: ${result}" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$failed" -eq 0 ]; then
+            exit 0
+          fi
+          if [ "$KNOWN_DEFECT" = "true" ]; then
+            echo "::warning::${result}. This is the known connection-loss defect; the job does not fail while KNOWN_DEFECT is true."
+            exit 0
+          fi
+          echo "::error::${result}"
+          exit 1
+
+      - name: Debug info on failure
+        if: failure()
+        run: tests/e2e/debug.sh "$NAMESPACE"
