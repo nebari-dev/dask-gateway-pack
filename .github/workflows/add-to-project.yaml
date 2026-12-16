@@ -8,6 +8,9 @@ on:
 
 jobs:
   add-to-project:
+    # Needs the PROJECT_BOARD_URL variable and the ADD_TO_PROJECT_PAT secret;
+    # skip instead of failing where they are not configured.
+    if: vars.PROJECT_BOARD_URL != ''
     runs-on: ubuntu-latest
     steps:
       # https://github.com/actions/add-to-project/releases/tag/v2.0.0
