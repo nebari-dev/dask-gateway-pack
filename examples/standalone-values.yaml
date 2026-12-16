@@ -1,0 +1,19 @@
+# Values for running dask-gateway-pack on a plain Kubernetes cluster, with no
+# Nebari operator and no JupyterHub.
+#
+#   helm install dask-gateway chart -n dask-gateway --create-namespace \
+#     -f examples/standalone-values.yaml \
+#     --set dask-gateway.gateway.auth.simple.password=<password>
+#
+# Simple auth is a single shared password: anyone who has it can create
+# clusters as any username. Use it for evaluation, not for a shared cluster.
+nebariapp:
+  enabled: false
+
+dask-gateway:
+  gateway:
+    auth:
+      type: simple
+      simple:
+        # Set with --set or a values file kept out of version control.
+        password: ""
