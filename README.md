@@ -23,6 +23,7 @@
   <a href="https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/lint.yaml"><img src="https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/lint.yaml/badge.svg" alt="Lint"></a>
   <a href="https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/build-images.yaml"><img src="https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/build-images.yaml/badge.svg" alt="Build Images"></a>
   <a href="https://github.com/nebari-dev/dask-gateway-pack/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License"></a>
+  <a href="https://github.com/nebari-dev/dask-gateway-pack/releases/latest"><img src="https://img.shields.io/github/v/release/nebari-dev/dask-gateway-pack?logo=github&label=release" alt="Latest Release"></a>
 </p>
 
 <p align="center">
@@ -35,7 +36,7 @@
   <a href="https://packs.nebari.dev/dask-gateway-pack/">Documentation</a>
 </p>
 
-> **Status**: experimental. No release has been cut yet; chart values may change without notice.
+> **Status**: experimental. The first release is [v0.1.0](https://github.com/nebari-dev/dask-gateway-pack/releases/tag/v0.1.0); chart values may still change between releases.
 
 ## Features
 
@@ -54,8 +55,8 @@
 ### On Nebari
 
 Deploy an ArgoCD `Application` in the `nebari-apps` project. Start from
-[`examples/argocd-application.yaml`](examples/argocd-application.yaml); the
-only required values are:
+[`examples/argocd-application.yaml`](examples/argocd-application.yaml), which
+installs the released chart (`0.1.0`); the only required values are:
 
 ```yaml
 nebariapp:
@@ -69,10 +70,34 @@ registers a hub service named `dask-gateway`; for a hub in another namespace
 see
 [Deploying alongside the data-science-pack](https://packs.nebari.dev/dask-gateway-pack/deploying-alongside-data-science-pack/).
 
-### Standalone, from source
+### Standalone, from the Helm repository
 
 Requires Kubernetes 1.30 or newer and a role that can create ClusterRoles
-and CRDs.
+and CRDs. The chart is published to the central Nebari Helm repository:
+
+```bash
+helm repo add nebari https://raw.githubusercontent.com/nebari-dev/helm-repository/gh-pages/
+helm repo update
+helm install dask-gateway nebari/dask-gateway-pack --version 0.1.0 \
+  -n dask-gateway --create-namespace \
+  --set dask-gateway.gateway.auth.type=simple \
+  --set dask-gateway.gateway.auth.simple.password=<password>
+```
+
+It is also available as an OCI artifact on quay.io, with no `helm repo add`:
+
+```bash
+helm install dask-gateway oci://quay.io/nebari/charts/dask-gateway-pack --version 0.1.0 \
+  -n dask-gateway --create-namespace \
+  --set dask-gateway.gateway.auth.type=simple \
+  --set dask-gateway.gateway.auth.simple.password=<password>
+```
+
+Simple authentication is a single shared password, meant for evaluation.
+[`examples/standalone-values.yaml`](examples/standalone-values.yaml) holds
+the same settings as a values file.
+
+### From source
 
 ```bash
 git clone https://github.com/nebari-dev/dask-gateway-pack.git
@@ -83,9 +108,6 @@ helm install dask-gateway chart -n dask-gateway --create-namespace \
   -f examples/standalone-values.yaml \
   --set dask-gateway.gateway.auth.simple.password=<password>
 ```
-
-Once the first release is published, the chart will also be installable from
-the [Nebari Helm repository](https://github.com/nebari-dev/helm-repository).
 
 ### Create a cluster
 
