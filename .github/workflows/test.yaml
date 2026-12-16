@@ -41,7 +41,7 @@ jobs:
         uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
 
       - name: Build chart dependencies
-        run: helm dependency build chart
+        run: helm repo add dask https://helm.dask.org && helm dependency build chart
 
       - name: Set up uv
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
@@ -69,7 +69,7 @@ jobs:
         uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
 
       - name: Build chart dependencies
-        run: helm dependency build chart
+        run: helm repo add dask https://helm.dask.org && helm dependency build chart
 
       # There is no JupyterHub here, and the pack default (jupyterhub auth)
       # would fail to mount the "hub" Secret, so this job uses simple auth.
@@ -137,7 +137,7 @@ jobs:
         uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
 
       - name: Build chart dependencies
-        run: helm dependency build chart
+        run: helm repo add dask https://helm.dask.org && helm dependency build chart
 
       # The hub goes in first: the gateway reads the hub's address from the
       # Service environment variables Kubernetes injects at pod start, and
