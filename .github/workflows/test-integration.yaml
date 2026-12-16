@@ -113,12 +113,20 @@ jobs:
           code=$(status /api/v1/clusters/)
           test "$code" = "401" || { echo "expected 401 on /api/v1/clusters/, got $code"; exit 1; }
 
-          # Root route: redirects to Keycloak (operator SecurityPolicy).
-          loc=$(curl -ks -o /dev/null -w '%{redirect_url}' \
-            --resolve "${host}:443:${GATEWAY}" "https://${host}/")
-          echo "redirect: $loc"
-          echo "$loc" | grep -q "keycloak.${DOMAIN}/realms/nebari/protocol/openid-connect/auth" \
-            || { echo "/ did not redirect to Keycloak"; exit 1; }
+          # Root route: redirects to Keycloak (operator SecurityPolicy). Envoy
+          # applies the policy a moment after the route itself, so poll.
+          want="keycloak.${DOMAIN}/realms/nebari/protocol/openid-connect/auth"
+          for _ in $(seq 1 30); do
+            loc=$(curl -ks -o /dev/null -w '%{redirect_url}' \
+              --resolve "${host}:443:${GATEWAY}" "https://${host}/")
+            case "$loc" in *"$want"*) break ;; esac
+            sleep 5
+          done
+          echo "redirect: $loc (status $(status /))"
+          case "$loc" in
+            *"$want"*) ;;
+            *) echo "/ did not redirect to Keycloak"; exit 1 ;;
+          esac
 
       # Request a cluster and one worker, and leave them running for the
       # attestation below. No compute here: the platform leaves little room on
