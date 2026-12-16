@@ -1,0 +1,34 @@
+# Values for running dask-gateway-pack on a Nebari (NIC) cluster.
+#
+# The only value you must change is the hostname. Deploy into a namespace
+# labelled nebari.dev/managed=true, or the operator ignores the NebariApp.
+#
+# These values assume the data-science-pack (JupyterHub) runs in the SAME
+# namespace and registers a hub service named "dask-gateway"; the gateway
+# then picks up the hub's address and service token on its own. For separate
+# namespaces see the "Deploying alongside the data-science-pack" guide.
+nebariapp:
+  enabled: true
+  hostname: dask-gateway.example.com
+
+dask-gateway:
+  gateway:
+    # Cluster profiles offered to users through gateway.cluster_options().
+    extraConfig:
+      clusteroptions: |
+        from dask_gateway_server.options import Options, Select
+        def options_handler(options, user):
+            profiles = {
+                "Small":  {"worker_cores": 1, "worker_memory": "2 G"},
+                "Medium": {"worker_cores": 2, "worker_memory": "4 G"},
+                "Large":  {"worker_cores": 4, "worker_memory": "8 G"},
+            }
+            return profiles[options.profile]
+        c.Backend.cluster_options = Options(
+            Select("profile", ["Small", "Medium", "Large"], default="Small",
+                   label="Cluster profile"),
+            handler=options_handler,
+        )
+      idle: |
+        # Shut clusters down after 30 minutes without activity.
+        c.KubeClusterConfig.idle_timeout = 1800

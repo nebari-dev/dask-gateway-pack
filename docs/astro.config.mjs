@@ -20,27 +20,28 @@ export default defineConfig({
       // comes from the @nebari/starlight theme plugin. logoHref sets where the header logo
       // takes the reader when they click it — nebari.dev for the project's main site.
       plugins: [nebari({ logoHref: 'https://nebari.dev/' })],
+      // Section and page layout follows the software-pack docs requirements
+      // (software-pack-template/docs/pack-docs-requirements.md).
       sidebar: [
         {
-          label: 'Overview',
+          label: 'Documentation',
           items: [
             { label: 'Introduction', slug: 'index' },
-          ],
-        },
-        {
-          label: 'Guides',
-          items: [
-            { label: 'Quick Start', slug: 'quick-start' },
-            { label: 'Architecture', slug: 'architecture' },
+            { label: 'Quickstart', slug: 'quick-start' },
+            { label: 'Installation', slug: 'installation' },
+            { label: 'Local Development', slug: 'local-development' },
             { label: 'Using from the Data Science Pack', slug: 'consuming-from-data-science-pack' },
             { label: 'Deploying alongside the Data Science Pack', slug: 'deploying-alongside-data-science-pack' },
+            { label: 'Troubleshooting', slug: 'troubleshooting' },
           ],
         },
         {
           label: 'Reference',
           items: [
             { label: 'Configuration', slug: 'configuration' },
+            { label: 'Architecture', slug: 'architecture' },
             { label: 'NebariApp CRD', slug: 'nebariapp-crd-reference' },
+            { label: 'CI/CD and Releasing', slug: 'cicd-and-releasing' },
             { label: 'Roadmap & Limitations', slug: 'roadmap' },
           ],
         },

@@ -52,6 +52,23 @@ jobs:
             | grep -q "component: scheduler-proxy-external" \
             || { echo "external scheduler proxy Service did not render"; exit 1; }
 
+      # The example values files are what the docs tell people to start from,
+      # so they must keep rendering as the chart changes.
+      - name: Template (examples)
+        run: |
+          helm template test chart -f examples/nebari-values.yaml > /dev/null
+          helm template test chart -f examples/standalone-values.yaml \
+            --set dask-gateway.gateway.auth.simple.password=example > /dev/null
+          kubeconform -strict -ignore-missing-schemas examples/argocd-application.yaml
+
+      # The dashboard flags the pack metadata-invalid when this file drifts
+      # from its schema, and nothing in this repo would notice otherwise.
+      - name: Validate pack-metadata.yaml against the dashboard schema
+        run: |
+          pipx run check-jsonschema \
+            --schemafile https://raw.githubusercontent.com/nebari-dev/software-pack-dashboard/main/schema/pack-metadata.schema.json \
+            pack-metadata.yaml
+
       - name: Validate rendered manifests with kubeconform
         run: |
           # -ignore-missing-schemas: NebariApp, DaskCluster, Envoy Gateway

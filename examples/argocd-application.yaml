@@ -1,0 +1,35 @@
+# Argo CD Application that installs dask-gateway-pack on a Nebari cluster from
+# the published Nebari Helm repository.
+#
+# Change: targetRevision (a released chart version) and the hostname.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: dask-gateway-pack
+  namespace: argocd
+spec:
+  project: nebari-apps
+  source:
+    repoURL: https://nebari-dev.github.io/helm-repository
+    chart: dask-gateway-pack
+    targetRevision: 0.1.0
+    helm:
+      releaseName: dask-gateway-pack
+      valuesObject:
+        nebariapp:
+          enabled: true
+          hostname: dask-gateway.example.com
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: dask-gateway
+  syncPolicy:
+    # The operator only reconciles NebariApps in opted-in namespaces.
+    managedNamespaceMetadata:
+      labels:
+        nebari.dev/managed: "true"
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
