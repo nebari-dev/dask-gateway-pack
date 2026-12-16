@@ -1,38 +1,113 @@
 # dask-gateway-pack
 
-A Nebari software pack that wraps the upstream
-[dask-gateway Helm chart](https://helm.dask.org) (pinned to **2026.3.0**) and
-ships a `NebariApp` CR so the nebari-operator wires routing, TLS, Keycloak
-OIDC, and a landing-page card. Built for **data-science-pack**
-(JupyterHub/JupyterLab) users: notebooks create multi-tenant Dask clusters
-with the `dask_gateway` client and the JupyterHub API token they already have.
+[![Lint](https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/lint.yaml/badge.svg)](https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/lint.yaml)
+[![Test](https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/test.yaml/badge.svg)](https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/test.yaml)
+[![Integration Test](https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/test-integration.yaml/badge.svg)](https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/test-integration.yaml)
+[![Docs](https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/docs.yml/badge.svg)](https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/docs.yml)
 
-**Maturity: experimental.** Not yet released; see
-[`pack-metadata.yaml`](pack-metadata.yaml) for the declared level.
+A [Nebari software pack](https://github.com/nebari-dev/software-pack-template)
+that gives JupyterLab users on-demand, per-user Dask clusters. It wraps the
+upstream [dask-gateway](https://gateway.dask.org) Helm chart (2026.3.0) and
+adds the Nebari integration.
 
-**Full documentation: <https://packs.nebari.dev/dask-gateway-pack/>**
-(source under [`docs/`](docs/))
+**Maturity: experimental.** No release has been cut yet.
 
-## Who it is for
+Documentation: <https://packs.nebari.dev/dask-gateway-pack/>
 
-Platform teams running Nebari who want their JupyterLab users to scale work
-out to Dask clusters, with each user limited to their own clusters and no
-extra login.
+## Features
 
-## Architecture in one paragraph
+- Multi-tenant Dask clusters: each user creates, scales and sees only their
+  own.
+- No extra login from the
+  [data-science-pack](https://github.com/nebari-dev/nebari-data-science-pack):
+  notebooks authenticate with the JupyterHub token they already have.
+- Routing, TLS and a landing-page card through the `NebariApp` CRD.
+- Scheduler traffic and dashboards stay inside the cluster by default, with
+  an opt-in LoadBalancer for off-cluster clients.
+- Runs without Nebari too, with a shared-password authenticator.
 
-Only the gateway **REST API** is exposed through the shared Envoy Gateway
-(via the NebariApp; `/api` public + token-authenticated by dask-gateway
-itself, `/` OIDC). The upstream chart's Traefik stays deployed but strictly
-**in-cluster** (ClusterIP): it is the scheduler TLS/SNI-passthrough proxy
-(dedicated `:8786` entrypoint) and dashboard proxy that the upstream
-kube-controller is hard-wired to. JupyterLab pods reach it directly, and
-dashboards render inside JupyterLab through dask-labextension's
-jupyter-server-proxy handler. No forked images, no shared-Gateway mutation.
-Off-cluster dask clients are an opt-in interim LoadBalancer
-(`schedulerProxy.external`, scheduler TCP only, mTLS end-to-end) until
-[nebari-operator#169](https://github.com/nebari-dev/nebari-operator/issues/169)
-lands.
+## Quick Start
+
+### On Nebari
+
+Deploy an ArgoCD `Application` in the `nebari-apps` project. Start from
+[`examples/argocd-application.yaml`](examples/argocd-application.yaml); the
+only required values are:
+
+```yaml
+nebariapp:
+  enabled: true
+  hostname: dask-gateway.<your-domain>
+```
+
+The target namespace must carry the label `nebari.dev/managed=true`. The
+default authentication expects a JupyterHub in the same namespace that
+registers a hub service named `dask-gateway`; for a hub in another namespace
+see
+[Deploying alongside the data-science-pack](https://packs.nebari.dev/dask-gateway-pack/deploying-alongside-data-science-pack/).
+
+### Standalone, from source
+
+Requires Kubernetes 1.30 or newer and a role that can create ClusterRoles
+and CRDs.
+
+```bash
+git clone https://github.com/nebari-dev/dask-gateway-pack.git
+cd dask-gateway-pack
+helm repo add dask https://helm.dask.org
+helm dependency build chart
+helm install dask-gateway chart -n dask-gateway --create-namespace \
+  -f examples/standalone-values.yaml \
+  --set dask-gateway.gateway.auth.simple.password=<password>
+```
+
+Once the first release is published, the chart will also be installable from
+the [Nebari Helm repository](https://github.com/nebari-dev/helm-repository).
+
+### Create a cluster
+
+From a notebook in the data-science-pack, once its pods carry the
+`DASK_GATEWAY__*` settings, the address and the credentials come from the
+environment:
+
+```python
+from dask_gateway import Gateway
+
+gateway = Gateway()
+cluster = gateway.new_cluster()
+cluster.scale(2)
+client = cluster.get_client()
+```
+
+For a standalone install, port-forward the gateway and pass the address and
+password explicitly; the
+[Quickstart](https://packs.nebari.dev/dask-gateway-pack/quick-start/) has
+the commands.
+
+## Configuration
+
+The values most installs touch. Everything under `dask-gateway:` passes
+through to the upstream chart.
+
+| Value | Default | Purpose |
+|---|---|---|
+| `nebariapp.enabled` | `false` | Create the `NebariApp` (routing, TLS, OIDC). |
+| `nebariapp.hostname` | none | Public hostname. Required when the NebariApp is enabled. |
+| `nebariapp.landingPage.enabled` | `false` | Show a card on the Nebari landing page. |
+| `dask-gateway.gateway.auth.type` | `jupyterhub` | `jupyterhub`, or `simple` for a shared password. |
+| `dask-gateway.gateway.backend.image` | `ghcr.io/dask/dask-gateway:2026.3.0` | Scheduler and worker image. |
+| `dask-gateway.gateway.extraConfig` | `{}` | Python appended to the gateway config: profiles, idle timeouts, cluster options. |
+| `schedulerProxy.external.enabled` | `false` | Scheduler-only LoadBalancer for off-cluster clients. |
+
+Full reference:
+[Configuration](https://packs.nebari.dev/dask-gateway-pack/configuration/).
+
+## Architecture
+
+Only the gateway REST API is exposed through the shared Envoy Gateway: `/api`
+is public at the gateway and authenticated by dask-gateway itself, and `/`
+is behind OIDC. The upstream chart's Traefik stays in-cluster as the
+scheduler and dashboard proxy, which JupyterLab pods reach directly.
 
 ```mermaid
 flowchart LR
@@ -41,109 +116,97 @@ flowchart LR
     end
     subgraph cluster [Kubernetes cluster]
         envoy[Shared Envoy Gateway<br/>operator-managed]
-        api[api-fullname Service :8000<br/>gateway REST api]
-        traefik[traefik-fullname Service<br/>ClusterIP, in-cluster only]
+        api[Gateway REST api<br/>Service :8000]
+        traefik[Traefik proxy<br/>ClusterIP, in-cluster only]
         sched[Scheduler pod<br/>:8786 TLS, :8787 dashboard]
-        lab[JupyterLab singleuser pod<br/>dask_gateway client + dask-labextension]
+        lab[JupyterLab pod<br/>dask_gateway client + dask-labextension]
     end
-    browser -- "https://hostname/api (public, token-auth)<br/>https://hostname/ (OIDC)" --> envoy
+    browser -- "/api public, token auth<br/>/ OIDC" --> envoy
     envoy -- "HTTPRoute (NebariApp)" --> api
-    lab -- "REST api :80" --> traefik
-    lab -- "gateway:// TLS+SNI daskgateway-ns.name :8786" --> traefik
-    lab -- "dashboard proxy (jupyter-server-proxy)" --> traefik
-    traefik -- "SNI passthrough :8786<br/>path /clusters/ns.name/ :8787" --> sched
-    browser -. "opt-in: tls://lb:8786 (schedulerProxy.external)" .-> traefik
+    lab -- "REST api" --> traefik
+    lab -- "scheduler TLS+SNI :8786" --> traefik
+    lab -- "dashboards" --> traefik
+    traefik --> sched
+    browser -. "opt-in LoadBalancer :8786" .-> traefik
 ```
 
-## Prerequisites
+More in
+[Architecture](https://packs.nebari.dev/dask-gateway-pack/architecture/).
 
-- Kubernetes 1.30 or newer (required by the upstream chart).
-- For the Nebari integration: a NIC cluster with the nebari-operator, and the
-  target namespace labeled `nebari.dev/managed=true`.
-- For the default authentication: a JupyterHub (the data-science-pack) that
-  registers a hub service named `dask-gateway`. Without one, use
-  `dask-gateway.gateway.auth.type=simple`.
-- A role that can create ClusterRoles and CRDs, which the upstream chart
-  ships.
-
-## Install
-
-On Nebari, deploy an ArgoCD `Application` (`project: nebari-apps`) pointing
-at `chart/` with:
-
-```yaml
-nebariapp:
-  enabled: true
-  hostname: dask-gateway.<your-domain>
-```
-
-The target namespace must be labeled `nebari.dev/managed=true`. Standalone
-(no Nebari): `helm install dask-gateway chart` with
-`dask-gateway.gateway.auth.type=simple`. Full walkthrough:
-[Quick Start](https://packs.nebari.dev/dask-gateway-pack/quick-start/).
-
-Ready-to-edit starting points are in [`examples/`](examples/):
-[`argocd-application.yaml`](examples/argocd-application.yaml),
-[`nebari-values.yaml`](examples/nebari-values.yaml) and
-[`standalone-values.yaml`](examples/standalone-values.yaml).
-
-## Known limitations
+## Known Limitations
 
 - **Dashboards are not shareable by URL.** They render inside each user's
-  JupyterLab through dask-labextension, or in-cluster.
+  JupyterLab through dask-labextension.
 - **Off-cluster clients are opt-in and interim.** `schedulerProxy.external`
-  adds a scheduler-only LoadBalancer until the operator can route TLS
-  passthrough
+  adds a LoadBalancer until the operator can route TLS passthrough
   ([nebari-operator#169](https://github.com/nebari-dev/nebari-operator/issues/169)).
-- **Separate namespaces need manual wiring.** With the data-science-pack in
-  another namespace, the hub address, the service token and the network path
-  are all set by hand.
-- **Client environments must match the cluster image.** A notebook kernel
-  with a different `dask`, `distributed` or Python version than the cluster
-  image (upstream `ghcr.io/dask/dask-gateway:2026.3.0` by default) fails in
-  ways that look like worker crashes.
+- **A JupyterHub in another namespace needs manual wiring** of the hub
+  address, the service token and the network path.
+- **Client environments must match the cluster image** in `dask`,
+  `distributed` and Python version, or tasks fail in ways that look like
+  worker crashes.
 - **The pack's own cluster image is not the default.** The image built from
   `images/cluster` drops the scheduler connection when a task is submitted
   as the first worker joins, so the chart uses the upstream image for now.
-- **An unknown JupyterHub token returns `500`, not `401`.** The request is
-  refused, but the status code is misleading.
+- **An unknown JupyterHub token returns `500`, not `401`.**
 
-Details and the plan for each are in
-[Roadmap & Limitations](https://packs.nebari.dev/dask-gateway-pack/roadmap/);
-symptoms and fixes are in
-[Troubleshooting](https://packs.nebari.dev/dask-gateway-pack/troubleshooting/).
+See [Roadmap & Limitations](https://packs.nebari.dev/dask-gateway-pack/roadmap/)
+and [Troubleshooting](https://packs.nebari.dev/dask-gateway-pack/troubleshooting/).
+
+## Local Development
+
+```bash
+helm repo add dask https://helm.dask.org
+helm dependency build chart        # vendors the pinned dask-gateway subchart
+helm lint chart
+uv run pytest                      # chart render tests, no cluster needed
+```
+
+End-to-end runs on kind, including the JupyterHub token path, and rebuilding
+the cluster image are covered in
+[Local Development](https://packs.nebari.dev/dask-gateway-pack/local-development/).
+
+## CI/CD
+
+| Workflow | Trigger | Description |
+|---|---|---|
+| `lint.yaml` | push/PR | Helm lint, template and schema validation, example values, pack metadata. |
+| `test.yaml` | push/PR | Chart render tests, then a cluster with real compute on kind, with simple and with JupyterHub authentication. |
+| `test-integration.yaml` | push/PR | Install on a full Nebari platform: routing, OIDC redirect, cluster creation. |
+| `build-images.yaml` | changes under `images/`, releases | Build, sign and push the pack's cluster image. |
+| `docs.yml` | changes under `docs/` | Build the docs site and deploy it. |
+| `release.yaml` | published Release | Package the chart and sync it to the Nebari Helm repository. |
+
+## Releasing
+
+Publish a GitHub Release tagged `vX.Y.Z`. The release workflow stamps that
+version into the chart, attaches the packaged chart to the Release and syncs
+it to the Nebari Helm repository. Nothing is released on a push. Details in
+[CI/CD and Releasing](https://packs.nebari.dev/dask-gateway-pack/cicd-and-releasing/).
 
 ## Documentation
 
-- [Introduction](https://packs.nebari.dev/dask-gateway-pack/) — what the pack is and when to use it
-- [Quick Start](https://packs.nebari.dev/dask-gateway-pack/quick-start/) — ArgoCD and standalone installs
-- [Installation](https://packs.nebari.dev/dask-gateway-pack/installation/) — prerequisites, sizing, NebariApp integration, authentication
-- [Local Development](https://packs.nebari.dev/dask-gateway-pack/local-development/) — render tests and end-to-end runs on kind
-- [Troubleshooting](https://packs.nebari.dev/dask-gateway-pack/troubleshooting/) — failure modes with symptoms and fixes
-- [Architecture](https://packs.nebari.dev/dask-gateway-pack/architecture/) — exposure map, auth model, no-fork rationale
-- [Using from the Data Science Pack](https://packs.nebari.dev/dask-gateway-pack/consuming-from-data-science-pack/) — the notebook side: dask-labextension, dashboards, pixi version matching
-- [Deploying alongside the data-science-pack](https://packs.nebari.dev/dask-gateway-pack/deploying-alongside-data-science-pack/) — cross-namespace Helm wiring, shared service token, NetworkPolicy + route-timeout stopgaps
-- [Configuration](https://packs.nebari.dev/dask-gateway-pack/configuration/) — the chart values surface
-- [NebariApp CRD](https://packs.nebari.dev/dask-gateway-pack/nebariapp-crd-reference/) — the CRD fields this pack uses
-- [CI/CD and Releasing](https://packs.nebari.dev/dask-gateway-pack/cicd-and-releasing/) — what each workflow proves and how to cut a release
-- [Roadmap & Limitations](https://packs.nebari.dev/dask-gateway-pack/roadmap/) — off-cluster access and the operator work it waits on
+The docs site lives in [`docs/`](docs/) (Astro + Starlight with the shared
+`@nebari/starlight` theme) and deploys to
+[packs.nebari.dev/dask-gateway-pack](https://packs.nebari.dev/dask-gateway-pack/).
 
-## Development
+- [Quickstart](https://packs.nebari.dev/dask-gateway-pack/quick-start/) and
+  [Installation](https://packs.nebari.dev/dask-gateway-pack/installation/)
+- [Using from the Data Science Pack](https://packs.nebari.dev/dask-gateway-pack/consuming-from-data-science-pack/)
+  and
+  [Deploying alongside it](https://packs.nebari.dev/dask-gateway-pack/deploying-alongside-data-science-pack/)
+- [Configuration](https://packs.nebari.dev/dask-gateway-pack/configuration/),
+  [Architecture](https://packs.nebari.dev/dask-gateway-pack/architecture/)
+  and the
+  [NebariApp CRD](https://packs.nebari.dev/dask-gateway-pack/nebariapp-crd-reference/)
+- [Troubleshooting](https://packs.nebari.dev/dask-gateway-pack/troubleshooting/)
 
-```sh
-# The Helm chart lives under chart/ (provenance-collector-pack layout,
-# required by the helm-repository sync-chart action).
-helm dependency build chart        # vendors the pinned dask-gateway subchart
-helm lint chart
-helm template test chart --set nebariapp.enabled=true --set nebariapp.hostname=dask.example.com
-uv run pytest                      # chart render tests (tests/chart)
-
-# Rebuild the cluster-image lock after editing images/cluster/pixi.toml:
-pixi lock --manifest-path images/cluster
-
-# Docs site (Astro + Starlight):
-cd docs && npm install && npm run dev
+```bash
+cd docs
+npm ci
+npm run dev     # dev server at http://localhost:4321
 ```
 
-End-to-end runs on kind, including the JupyterHub token path, are described in
-[Local Development](https://packs.nebari.dev/dask-gateway-pack/local-development/).
+## License
+
+Apache License 2.0 - see [LICENSE](LICENSE) for details.
