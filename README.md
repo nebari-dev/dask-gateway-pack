@@ -1,18 +1,41 @@
-# dask-gateway-pack
+<p align="center">
+  <a href="https://nebari.dev">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/nebari-dev/nebari-design/main/logo-mark/horizontal/standard/Nebari-Logo-Horizontal-Lockup-White-text.png">
+      <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/nebari-dev/nebari-design/main/logo-mark/horizontal/standard/Nebari-Logo-Horizontal-Lockup.png">
+      <img alt="Nebari" src="https://raw.githubusercontent.com/nebari-dev/nebari-design/main/logo-mark/horizontal/standard/Nebari-Logo-Horizontal-Lockup.png" width="300">
+    </picture>
+  </a>
+</p>
 
-[![Lint](https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/lint.yaml/badge.svg)](https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/lint.yaml)
-[![Test](https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/test.yaml/badge.svg)](https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/test.yaml)
-[![Integration Test](https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/test-integration.yaml/badge.svg)](https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/test-integration.yaml)
-[![Docs](https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/docs.yml/badge.svg)](https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/docs.yml)
+<h1 align="center">Dask Gateway Pack</h1>
 
-A [Nebari software pack](https://github.com/nebari-dev/software-pack-template)
-that gives JupyterLab users on-demand, per-user Dask clusters. It wraps the
-upstream [dask-gateway](https://gateway.dask.org) Helm chart (2026.3.0) and
-adds the Nebari integration.
+<p align="center">
+  <strong>On-demand, per-user Dask clusters for JupyterLab users on Nebari.</strong><br />
+  A <a href="https://github.com/nebari-dev/software-pack-template">Nebari software pack</a> that wraps the upstream
+  <a href="https://gateway.dask.org">dask-gateway</a> Helm chart (2026.3.0) and adds the Nebari integration:
+  routing, TLS, single sign-on and a landing-page card.
+</p>
 
-**Maturity: experimental.** No release has been cut yet.
+<p align="center">
+  <a href="https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/test.yaml"><img src="https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/test.yaml/badge.svg" alt="Test"></a>
+  <a href="https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/test-integration.yaml"><img src="https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/test-integration.yaml/badge.svg" alt="Integration Test"></a>
+  <a href="https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/lint.yaml"><img src="https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/lint.yaml/badge.svg" alt="Lint"></a>
+  <a href="https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/build-images.yaml"><img src="https://github.com/nebari-dev/dask-gateway-pack/actions/workflows/build-images.yaml/badge.svg" alt="Build Images"></a>
+  <a href="https://github.com/nebari-dev/dask-gateway-pack/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License"></a>
+</p>
 
-Documentation: <https://packs.nebari.dev/dask-gateway-pack/>
+<p align="center">
+  <a href="#quick-start">Quick Start</a> &middot;
+  <a href="#configuration">Configuration</a> &middot;
+  <a href="#architecture">Architecture</a> &middot;
+  <a href="#known-limitations">Known Limitations</a> &middot;
+  <a href="#local-development">Development</a> &middot;
+  <a href="examples/">Examples</a> &middot;
+  <a href="https://packs.nebari.dev/dask-gateway-pack/">Documentation</a>
+</p>
+
+> **Status**: experimental. No release has been cut yet; chart values may change without notice.
 
 ## Features
 
