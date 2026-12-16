@@ -1,0 +1,97 @@
+name: Test (pack cluster image)
+
+# The chart defaults to the upstream dask-gateway image, so test.yaml no
+# longer exercises the image built from images/cluster. This workflow does:
+# it builds that image, runs schedulers, workers and the client on it, and
+# computes.
+#
+# It is expected to fail for now. The image drops the scheduler connection
+# when a task is submitted as the first worker joins, which is why it is not
+# the default. Each attempt below is a fresh cluster and a fresh first
+# worker; the job needs every attempt to pass, so it turns green only once
+# the defect is fixed and then guards against it coming back.
+#
+# It runs when the image changes, and on demand. It is not part of the
+# checks every pull request has to pass.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "images/**"
+      - ".github/workflows/test-cluster-image.yaml"
+  workflow_dispatch:
+
+concurrency:
+  group: test-cluster-image-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  compute:
+    name: compute on the pack's own image
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NAMESPACE: test-dg
+      IMAGE_NAME: dask-gateway-pack
+      IMAGE_TAG: ci
+      ATTEMPTS: "5"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the cluster image
+        run: docker build -t "${IMAGE_NAME}:${IMAGE_TAG}" images/cluster
+
+      - name: Create kind cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: pack-test
+
+      - name: Load the image into kind
+        run: kind load docker-image "${IMAGE_NAME}:${IMAGE_TAG}" --name pack-test
+
+      - name: Set up Helm
+        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+
+      - name: Build chart dependencies
+        run: helm repo add dask https://helm.dask.org && helm dependency build chart
+
+      - name: Install chart on the pack image
+        run: |
+          helm install test-dg chart \
+            --create-namespace --namespace "$NAMESPACE" \
+            --set nebariapp.enabled=false \
+            --set dask-gateway.gateway.auth.type=simple \
+            --set dask-gateway.gateway.auth.simple.password=test-password \
+            --set dask-gateway.gateway.backend.image.name="$IMAGE_NAME" \
+            --set dask-gateway.gateway.backend.image.tag="$IMAGE_TAG" \
+            --wait --timeout 5m
+
+      - name: Create a cluster and compute, repeatedly
+        env:
+          GATEWAY_ADDRESS: http://traefik-test-dg-dask-gateway.test-dg
+          PROXY_ADDRESS: tls://traefik-test-dg-dask-gateway.test-dg:8786
+          AUTH_TYPE: simple
+          PASSWORD: test-password
+          COMPUTE: "true"
+        run: |
+          failed=0
+          for attempt in $(seq 1 "$ATTEMPTS"); do
+            echo "::group::attempt ${attempt} of ${ATTEMPTS}"
+            if IMAGE="${IMAGE_NAME}:${IMAGE_TAG}" tests/e2e/run-client.sh "$NAMESPACE" "dg-client-${attempt}"; then
+              echo "attempt ${attempt}: passed"
+            else
+              echo "attempt ${attempt}: FAILED"
+              failed=$((failed + 1))
+            fi
+            echo "::endgroup::"
+          done
+          echo "${failed} of ${ATTEMPTS} attempts failed"
+          test "$failed" -eq 0
+
+      - name: Debug info on failure
+        if: failure()
+        run: tests/e2e/debug.sh "$NAMESPACE"

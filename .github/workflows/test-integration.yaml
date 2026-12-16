@@ -33,6 +33,11 @@ on:
       - "tests/e2e/**"
       - ".github/ci/**"
       - ".github/workflows/test-integration.yaml"
+  # Weekly, against the latest NIC release instead of the pin, so a platform
+  # release that breaks the pack shows up here and not on the next pull
+  # request. Mondays 06:00 UTC.
+  schedule:
+    - cron: "0 6 * * 1"
   workflow_dispatch:
 
 concurrency:
@@ -48,14 +53,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Pinned rather than tracking `latest`, so a NIC release cannot turn this
-      # job red without a deliberate bump. The action destroys the deployment
-      # in its own post step.
+      # Pinned on pushes and pull requests, so a NIC release cannot turn a
+      # change red without a deliberate bump. The weekly scheduled run uses
+      # the latest release to give early warning instead. The action destroys
+      # the deployment in its own post step.
       - name: Deploy Nebari
         id: nebari
         uses: nebari-dev/deploy-nebari-action@0156325a933300fe42afd63371b30a28ff6678cd # v0.4.0
         with:
-          nic-version: v0.19.0
+          nic-version: ${{ github.event_name == 'schedule' && 'latest' || 'v0.19.0' }}
 
       # Argo CD pulls the chart from this repository at the commit under test
       # and resolves the dask-gateway subchart from helm.dask.org itself. On a
