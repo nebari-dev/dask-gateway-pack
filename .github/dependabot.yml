@@ -1,0 +1,41 @@
+# Keeps pinned versions from going stale. Each update arrives as a pull
+# request, so the test and integration workflows judge it before it merges.
+version: 2
+updates:
+  # Action SHAs in every workflow, including deploy-nebari-action.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # The upstream dask-gateway subchart. A bump here must move together with
+  # the default image tag and images/cluster/pixi.toml; the render tests fail
+  # until it does, which is the reminder.
+  - package-ecosystem: helm
+    directory: /chart
+    schedule:
+      interval: weekly
+
+  # Base image of the pack's own cluster image.
+  - package-ecosystem: docker
+    directory: /images/cluster
+    schedule:
+      interval: weekly
+
+  # Chart render test dependencies.
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: monthly
+
+  # Docs site.
+  - package-ecosystem: npm
+    directory: /docs
+    schedule:
+      interval: monthly
+    groups:
+      docs:
+        patterns: ["*"]
