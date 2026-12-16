@@ -42,7 +42,9 @@ spec:
   auth:
     enabled: {{ .enabled | default false }}
     provider: {{ .provider | default "keycloak" }}
-    provisionClient: {{ .provisionClient | default true }}
+    {{- /* `default true` would turn an explicit false into true (sprig treats
+          false as empty), so only fall back when the key is absent. */}}
+    provisionClient: {{ ternary .provisionClient true (hasKey . "provisionClient") }}
     {{- if hasKey . "enforceAtGateway" }}
     enforceAtGateway: {{ .enforceAtGateway }}
     {{- end }}
