@@ -10,8 +10,11 @@ name: Release
 # checkout, which is also why the chart lives under chart/ (a repo-root chart
 # breaks the copy).
 #
-# First-party image tags are NOT pinned here (provenance model): the chart's
-# image tag stays a plain values.yaml default, bumped by normal PRs.
+# The same release also triggers build-images.yaml, which tags the pack's own
+# cluster image X.Y.Z. The chart does not default to that image yet (it
+# defaults to the upstream one, pinned to the subchart version), so this
+# workflow leaves the backend image tag alone. When the pack's image becomes
+# the default again, stamp its tag to X.Y.Z here.
 # Requires the org-provided NEBARI_HELM_REPO_TOKEN, so the sync only works
 # inside the nebari-dev org.
 

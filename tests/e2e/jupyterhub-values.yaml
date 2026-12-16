@@ -1,0 +1,44 @@
+# Minimal JupyterHub (zero-to-jupyterhub chart) for the pack's end-to-end test.
+#
+# It stands in for the data-science-pack hub: the pack's default gateway auth
+# validates user tokens against a hub in the same namespace, using the token
+# z2jh generates for the hub service named "dask-gateway". Nothing here spawns
+# user servers, so the pre-puller, user scheduler and culler are off.
+hub:
+  config:
+    JupyterHub:
+      authenticator_class: dummy
+  db:
+    type: sqlite-memory
+  services:
+    # No apiToken: z2jh generates one into Secret "hub", key
+    # hub.services.dask-gateway.apiToken, which is the pack default.
+    dask-gateway: {}
+    # Lets the test create a user and mint that user's token.
+    ci-admin:
+      apiToken: ci-admin-token
+  loadRoles:
+    # What the gateway needs to resolve a user token to a user.
+    dask-gateway:
+      services: [dask-gateway]
+      scopes: ["read:users", "read:groups", "read:services"]
+    ci-admin:
+      services: [ci-admin]
+      scopes: ["admin:users", "tokens"]
+
+proxy:
+  service:
+    type: ClusterIP
+
+prePuller:
+  hook:
+    enabled: false
+  continuous:
+    enabled: false
+
+scheduling:
+  userScheduler:
+    enabled: false
+
+cull:
+  enabled: false

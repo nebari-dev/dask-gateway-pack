@@ -211,16 +211,15 @@ dask-gateway:
     # Scheduler/worker pods created per DaskCluster CR.
     backend:
       image:
-        # First-party pixi-locked image (images/cluster/). Its
-        # dask/distributed/dask-gateway pins are the pack's source of truth
-        # for client-environment compatibility — see images/cluster/pixi.toml
-        # and the README's data-science-pack section.
-        name: quay.io/nebari/dask-gateway-pack-cluster
-        # NOTE: this tag is a pre-first-release placeholder — build-images.yaml
-        # publishes sha-<commit>/latest, and release.yaml rewrites this key to
-        # the release sha at publish. Installing from repo HEAD with defaults
-        # before the first image release requires overriding this (test.yaml and
-        # the CI Application point at ghcr.io/dask/dask-gateway in the meantime).
+        # Upstream dask-gateway image. Keep the tag equal to the subchart
+        # version in Chart.yaml: client, scheduler and workers must run the
+        # same dask/distributed/dask-gateway.
+        #
+        # The pack also builds its own image from images/cluster/ (adds
+        # numpy, pandas and pyarrow). It is not the default yet: it drops the
+        # scheduler connection when a task is submitted as the first worker
+        # joins. To opt in, point name/tag at a build of images/cluster/.
+        name: ghcr.io/dask/dask-gateway
         tag: "2026.3.0"
       # Launch clusters in the release namespace by default.
       namespace:

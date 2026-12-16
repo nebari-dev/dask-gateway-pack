@@ -1,23 +1,22 @@
 name: Test
 
-# Standalone functional test on kind (no Nebari operator, all-upstream
-# components).
+# Three layers, cheapest first:
 #
-# dask-gateway-pack specifics vs the software-pack-template test.yaml:
-#   - gateway.auth.type is switched to "simple" because there is no JupyterHub
-#     in this cluster to validate tokens against (the pack default is
-#     jupyterhub auth, which would fail the Secret mount for "hub").
-#   - Health check hits the gateway REST api through the subchart's Traefik
-#     proxy Service (in-cluster entrypoint, ClusterIP).
-#   - A smoke test creates a real DaskCluster through the api AND connects a
-#     dask client to it through Traefik's scheduler proxy (TLS/SNI
-#     passthrough) — the full in-cluster path DSP users exercise.
-#   - The default backend image is overridden to the upstream
-#     ghcr.io/dask/dask-gateway until quay.io/nebari/dask-gateway-pack-cluster
-#     is published; drop the override after the first image release.
+#   chart       `helm template` + assertions (tests/chart). No cluster.
+#   standalone  kind, no Nebari operator, gateway.auth.type=simple. Proves the
+#               chart installs on a bare cluster and a client can create a
+#               cluster and compute on it through Traefik's scheduler proxy.
+#   jupyterhub  kind + a minimal JupyterHub in the same namespace, pack
+#               installed with DEFAULT values. Proves the auth path users
+#               actually get: the gateway validates a JupyterHub user token
+#               with the service token z2jh generates.
+#
+# The cluster jobs run the chart's default image for the scheduler, the
+# workers and the client pod, so they test what ships. The
+# client logic lives in tests/e2e and is shared with test-integration.yaml.
 
 on:
-  # Skip the kind deploy + compute test for docs-only changes.
+  # Skip everything for docs-only changes.
   push:
     branches: [main]
     paths-ignore:
@@ -27,11 +26,39 @@ on:
     paths-ignore:
       - "docs/**"
 
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  standalone:
+  chart:
+    name: chart render tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Helm
+        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+
+      - name: Build chart dependencies
+        run: helm repo add dask https://helm.dask.org && helm dependency build chart
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Run chart tests
+        run: uv run pytest -v
+
+  standalone:
+    name: standalone (simple auth)
+    runs-on: ubuntu-latest
+    env:
+      NAMESPACE: test-dg
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Create kind cluster
         uses: helm/kind-action@v1
@@ -39,79 +66,111 @@ jobs:
           cluster_name: pack-test
 
       - name: Set up Helm
-        uses: azure/setup-helm@v5
+        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
 
-      - name: Update dask-gateway dependency
-        run: helm dependency update chart
+      - name: Build chart dependencies
+        run: helm repo add dask https://helm.dask.org && helm dependency build chart
 
+      # There is no JupyterHub here, and the pack default (jupyterhub auth)
+      # would fail to mount the "hub" Secret, so this job uses simple auth.
+      # The jupyterhub job below covers the default.
       - name: Install chart (standalone, simple auth)
         run: |
           helm install test-dg chart \
-            --create-namespace --namespace test-dg \
+            --create-namespace --namespace "$NAMESPACE" \
             --set nebariapp.enabled=false \
             --set dask-gateway.gateway.auth.type=simple \
             --set dask-gateway.gateway.auth.simple.password=test-password \
-            --set dask-gateway.gateway.backend.image.name=ghcr.io/dask/dask-gateway \
-            --set dask-gateway.gateway.backend.image.tag=2026.3.0 \
             --wait --timeout 5m
 
-      - name: Wait for gateway components
-        run: |
-          kubectl wait -n test-dg --for=condition=available \
-            deployment -l app.kubernetes.io/name=dask-gateway --timeout=180s
-          kubectl get pods -n test-dg
-
-      - name: Health check gateway api via traefik proxy
+      - name: Health check the gateway api through Traefik
         run: |
           # Release name "test-dg" does not contain "dask-gateway", so the
           # subchart fullname is "test-dg-dask-gateway".
-          kubectl port-forward -n test-dg svc/traefik-test-dg-dask-gateway 8080:80 &
+          kubectl port-forward -n "$NAMESPACE" svc/traefik-test-dg-dask-gateway 8080:80 &
           sleep 3
           curl -sf http://localhost:8080/api/health
           kill %1
 
-      - name: Smoke test - create a cluster and compute (in-cluster client)
+      - name: Create a cluster and compute (in-cluster client)
+        env:
+          GATEWAY_ADDRESS: http://traefik-test-dg-dask-gateway.test-dg
+          # tls:// because scheduler comms are TLS with SNI passthrough.
+          PROXY_ADDRESS: tls://traefik-test-dg-dask-gateway.test-dg:8786
+          AUTH_TYPE: simple
+          PASSWORD: test-password
+          COMPUTE: "true"
+        run: tests/e2e/run-client.sh "$NAMESPACE" dg-client
+
+      - name: Upgrade in place
         run: |
-          # Run the client from an IN-CLUSTER pod using the SAME image as the
-          # workers. A local pip client on the runner (Python 3.12) talking to
-          # the worker image (Python 3.13) breaks lambda unpickling and shows up
-          # as KilledWorker; matching the image removes all client/worker skew.
-          # (tls:// because scheduler comms are TLS+SNI passthrough.)
-          cat > /tmp/client.py <<'EOF'
-          from dask_gateway import Gateway, BasicAuth
-          gw = Gateway(
-              "http://traefik-test-dg-dask-gateway.test-dg:80",
-              proxy_address="tls://traefik-test-dg-dask-gateway.test-dg:8786",
-              auth=BasicAuth(password="test-password"),
-          )
-          cluster = gw.new_cluster(shutdown_on_close=True)
-          print("cluster:", cluster.name)
-          cluster.scale(1)
-          with cluster.get_client() as client:
-              assert client.submit(lambda x: x + 1, 1).result() == 2
-          print("client compute OK")
-          cluster.shutdown()
-          print("OK")
-          EOF
-          kubectl create configmap smoke-client-script -n test-dg --from-file=client.py=/tmp/client.py
-          kubectl run dg-smoke -n test-dg \
-            --image=ghcr.io/dask/dask-gateway:2026.3.0 \
-            --restart=Never \
-            --overrides='{"spec":{"containers":[{"name":"dg-smoke","image":"ghcr.io/dask/dask-gateway:2026.3.0","command":["python","/scripts/client.py"],"volumeMounts":[{"name":"script","mountPath":"/scripts"}]}],"volumes":[{"name":"script","configMap":{"name":"smoke-client-script"}}]}}'
-          kubectl wait pod/dg-smoke -n test-dg \
-            --for=jsonpath='{.status.phase}'=Succeeded --timeout=300s \
-            || { kubectl logs pod/dg-smoke -n test-dg || true; exit 1; }
-          kubectl logs pod/dg-smoke -n test-dg
+          helm upgrade test-dg chart --namespace "$NAMESPACE" \
+            --reuse-values --set dask-gateway.gateway.loglevel=DEBUG \
+            --wait --timeout 5m
+          kubectl rollout status -n "$NAMESPACE" deploy -l app.kubernetes.io/name=dask-gateway --timeout=180s
+
+      - name: Debug info on failure
+        if: failure()
+        run: tests/e2e/debug.sh "$NAMESPACE"
+
+      - name: Uninstall
+        if: always()
+        run: helm uninstall test-dg -n "$NAMESPACE" --wait || true
+
+  jupyterhub:
+    name: jupyterhub token auth (default values)
+    runs-on: ubuntu-latest
+    env:
+      NAMESPACE: dask
+      # zero-to-jupyterhub chart. Pinned so a hub release cannot turn this
+      # job red without a deliberate bump.
+      Z2JH_VERSION: 4.5.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: pack-test
+
+      - name: Set up Helm
+        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+
+      - name: Build chart dependencies
+        run: helm repo add dask https://helm.dask.org && helm dependency build chart
+
+      # The hub goes in first: the gateway reads the hub's address from the
+      # Service environment variables Kubernetes injects at pod start, and
+      # mounts the "hub" Secret the hub chart creates.
+      - name: Install JupyterHub
+        run: |
+          helm install hub jupyterhub \
+            --repo https://hub.jupyter.org/helm-chart/ --version "$Z2JH_VERSION" \
+            --create-namespace --namespace "$NAMESPACE" \
+            -f tests/e2e/jupyterhub-values.yaml \
+            --wait --timeout 8m
+
+      - name: Install chart (default values)
+        run: |
+          helm install dask-gateway-pack chart --namespace "$NAMESPACE" \
+            --wait --timeout 5m
+
+      - name: Create a cluster and compute as a JupyterHub user
+        env:
+          # Release name "dask-gateway-pack" contains "dask-gateway", so the
+          # subchart Traefik Service is traefik-dask-gateway-pack.
+          GATEWAY_ADDRESS: http://traefik-dask-gateway-pack.dask
+          PROXY_ADDRESS: tls://traefik-dask-gateway-pack.dask:8786
+          AUTH_TYPE: jupyterhub
+          COMPUTE: "true"
+        run: |
+          JUPYTERHUB_API_TOKEN=$(tests/e2e/mint-hub-token.sh "$NAMESPACE")
+          echo "::add-mask::$JUPYTERHUB_API_TOKEN"
+          export JUPYTERHUB_API_TOKEN
+          tests/e2e/run-client.sh "$NAMESPACE" dg-client
 
       - name: Debug info on failure
         if: failure()
         run: |
-          kubectl get pods -n test-dg -o wide || true
-          kubectl get daskclusters -A || true
-          kubectl get ingressroute,ingressroutetcp -n test-dg || true
-          kubectl logs -n test-dg -l app.kubernetes.io/component=controller --tail=200 || true
-          kubectl get events -n test-dg --sort-by=.lastTimestamp | tail -50 || true
-
-      - name: Uninstall
-        if: always()
-        run: helm uninstall test-dg -n test-dg --wait || true
+          tests/e2e/debug.sh "$NAMESPACE"
+          kubectl logs -n "$NAMESPACE" deploy/hub --tail=100 || true

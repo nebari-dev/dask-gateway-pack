@@ -1,28 +1,28 @@
 name: Integration Test (Nebari platform)
 
-# Full-platform integration test on action-nebari-sandbox (k3d + NIC +
-# ArgoCD + Envoy Gateway + cert-manager + Keycloak + nebari-operator),
-# following the nebi-pack test workflow. The pack is installed the way a real
-# deployment installs it — an ArgoCD Application committed to the platform's
-# GitOps repo via the add-software-pack sub-action — then smoke-tested for
-# exactly what v0.1 promises:
+# Full-platform integration test. deploy-nebari-action stands up a local NIC
+# platform (kind + ArgoCD + Envoy Gateway + cert-manager + Keycloak +
+# nebari-operator) and its add-software-pack sub-action installs this pack the
+# way a real deployment does: an Argo CD Application, here pointed at this
+# repository at the commit under test.
 #
-#   1. NebariApp reconciles to Ready (route + TLS + Keycloak client).
+# What it proves, on top of test.yaml:
+#
+#   1. The Application syncs and the NebariApp reconciles to Ready (route,
+#      TLS, Keycloak client). add-software-pack waits for both.
 #   2. /api/health answers 200 through Envoy without OIDC (public route).
-#   3. / redirects to Keycloak (operator SecurityPolicy on the root route).
-#   4. An IN-CLUSTER client (a pod, standing in for a DSP JupyterLab
-#      singleuser pod) requests a DaskCluster + one worker through the gateway
-#      API (via the internal Traefik proxy, TLS/SNI passthrough), then we attest
-#      the scheduler pod is Ready and a worker pod was created. No compute is
-#      run here - the standalone (kind) test covers real compute; on the shared
-#      runner the value of this job is the NebariApp/Envoy/OIDC wiring plus that
-#      a cluster request produces real scheduler/worker resources.
+#   3. /api rejects a request without dask-gateway credentials, so the public
+#      route is not an open door.
+#   4. / redirects to Keycloak (operator SecurityPolicy on the root route).
+#   5. An in-cluster client, standing in for a JupyterLab singleuser pod,
+#      gets a scheduler and a worker through the gateway.
+#
+# Gateway auth is "simple" here because the platform has no JupyterHub;
+# JupyterHub token auth and real compute are covered by test.yaml.
 
 on:
   push:
     branches: [main]
-    # Skip the full-platform e2e for docs-only changes (PR side is already
-    # scoped by the paths allow-list below).
     paths-ignore:
       - "docs/**"
   pull_request:
@@ -30,171 +30,129 @@ on:
     paths:
       - "chart/**"
       - "images/**"
+      - "tests/e2e/**"
       - ".github/ci/**"
       - ".github/workflows/test-integration.yaml"
   workflow_dispatch:
 
+concurrency:
+  group: test-integration-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   platform-integration:
     runs-on: ubuntu-latest
-    # Best-effort, non-blocking: the full NIC platform (ArgoCD + Keycloak +
-    # Envoy Gateway + cert-manager + operator) is resource-heavy and frequently
-    # fails to boot on a stock GitHub runner (argocd-repo-server progress
-    # deadline, Keycloak OOM), i.e. before the pack is even installed. That is
-    # a runner-capacity limitation, not a pack signal, so this job does not gate
-    # merges. Authoritative pack validation is lint + build + the standalone
-    # test (and a local action-nebari-sandbox run on adequate hardware).
-    continue-on-error: true
     timeout-minutes: 60
     env:
-      HOSTNAME: dask-gateway.nebari.local
       NAMESPACE: dask-gateway
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Setup Nebari Sandbox (platform profile)
-        id: sandbox
-        uses: nebari-dev/action-nebari-sandbox@v2
+      # Pinned rather than tracking `latest`, so a NIC release cannot turn this
+      # job red without a deliberate bump. The action destroys the deployment
+      # in its own post step.
+      - name: Deploy Nebari
+        id: nebari
+        uses: nebari-dev/deploy-nebari-action@0156325a933300fe42afd63371b30a28ff6678cd # v0.4.0
         with:
-          profile: platform
-          cluster-name: dask-gateway-pack-ci
-          # Pin NIC: v0.12.0 moved Keycloak onto CloudNativePG (nebari-infrastructure-core
-          # #473), so its workload is created at a later sync-wave than the sandbox's
-          # wait-platform expects and the gate fails fast with "no workload found in
-          # keycloak". Pin to the last NIC the sandbox handles until the action supports
-          # the CNPG-gated Keycloak. Track: nebari-dev/action-nebari-sandbox.
-          nic-version: v0.11.0
+          nic-version: v0.19.0
 
-      - name: Surface KUBECONFIG
-        run: echo "KUBECONFIG=${{ steps.sandbox.outputs.kubeconfig }}" >> "$GITHUB_ENV"
-
-      # Vendor the subchart so ArgoCD's file:// repo resolves the dependency
-      # without network access to helm.dask.org from the repo-server.
-      - name: Vendor chart dependencies
-        run: helm dependency update chart
-
-      # Stage ONLY the chart/ directory — add-software-pack copies chart-source
-      # contents into gitops/<app-name>, so the copied tree must be the chart
-      # itself (Chart.yaml at its root), not the whole repo.
-      - name: Stage chart
-        run: |
-          mkdir -p /tmp/chart
-          rsync -a ./chart/ /tmp/chart/
-
-      - name: Install pack via GitOps (add-software-pack)
-        uses: nebari-dev/action-nebari-sandbox/add-software-pack@v1
+      # Argo CD pulls the chart from this repository at the commit under test
+      # and resolves the dask-gateway subchart from helm.dask.org itself. On a
+      # pull request github.sha is the merge commit, which Argo CD can fetch by
+      # SHA, so this also works for forks.
+      - name: Install the pack
+        uses: nebari-dev/deploy-nebari-action/add-software-pack@0156325a933300fe42afd63371b30a28ff6678cd # v0.4.0
         with:
-          gitops-dir: ${{ steps.sandbox.outputs.gitops-dir }}
-          app-name: dask-gateway-pack
-          chart-source: /tmp/chart
-          application-manifest: ./.github/ci/dask-gateway-pack-application.yaml
-          wait-timeout: 10m
+          application-manifest: .github/ci/dask-gateway-pack-application.yaml
+          target-revision: ${{ github.sha }}
+          wait-timeout: "900"
 
-      - name: Wait for NebariApp Ready
+      # The action's wait can return before the pods exist and before Envoy
+      # has programmed the routes, so wait for the workloads here.
+      - name: Wait for the gateway workloads
         run: |
-          kubectl wait --for=condition=Ready "nebariapp/dask-gateway-pack" \
-            -n "${NAMESPACE}" --timeout=300s
-          kubectl get nebariapp -n "${NAMESPACE}" -o wide
-          echo "=== Operator-created routes / policy ==="
-          kubectl get httproute -n "${NAMESPACE}"
-          kubectl get securitypolicy -n "${NAMESPACE}"
+          kubectl wait nebariapp --all -n "$NAMESPACE" --for=condition=Ready --timeout=300s
+          for deploy in $(kubectl get deploy -n "$NAMESPACE" -o name); do
+            kubectl rollout status "$deploy" -n "$NAMESPACE" --timeout=300s
+          done
 
-      - name: Smoke test gateway api + OIDC through Envoy
+      - name: Show what the operator created
+        run: |
+          kubectl get nebariapp -n "$NAMESPACE" -o wide
+          kubectl get httproute,securitypolicy -n "$NAMESPACE"
+
+      - name: Gateway api and OIDC through Envoy
         env:
-          GATEWAY_IP: ${{ steps.sandbox.outputs.gateway-ip }}
+          DOMAIN: ${{ steps.nebari.outputs.domain }}
+          GATEWAY: ${{ steps.nebari.outputs.gateway-address }}
         run: |
-          # Public route: api health must answer 200 without OIDC.
-          code=$(curl -ks -o /dev/null -w '%{http_code}' \
-            --resolve "${HOSTNAME}:443:${GATEWAY_IP}" "https://${HOSTNAME}/api/health")
-          test "$code" = "200" || { echo "expected 200 on /api/health, got $code"; exit 1; }
+          host="dask-gateway.${DOMAIN}"
+          status() {
+            curl -ks -o /dev/null -w '%{http_code}' \
+              --resolve "${host}:443:${GATEWAY}" "https://${host}$1"
+          }
 
-          # Root route: must redirect to Keycloak (operator SecurityPolicy).
-          loc=$(curl -ks -o /dev/null -w '%{redirect_url}' \
-            --resolve "${HOSTNAME}:443:${GATEWAY_IP}" "https://${HOSTNAME}/")
-          echo "redirect: $loc"
-          echo "$loc" | grep -q 'keycloak.nebari.local/realms/nebari/protocol/openid-connect/auth' \
-            || { echo "/ did not redirect to Keycloak"; exit 1; }
-
-      - name: Request a cluster + worker via the gateway API
-        run: |
-          # Stand-in for a DSP JupyterLab singleuser pod. Request a cluster and a
-          # worker through the gateway; do NOT run compute. Real compute needs the
-          # worker to fully schedule and join, which is a runner-capacity concern,
-          # not a pack one (the standalone kind test covers compute). Here we only
-          # attest the request reaches the API and the gateway tracks the cluster.
-          # Release name "dask-gateway-pack" contains "dask-gateway", so the
-          # subchart Traefik Service is traefik-dask-gateway-pack.
-          cat > /tmp/client.py <<'EOF'
-          from dask_gateway import Gateway, BasicAuth
-          gw = Gateway(
-              "http://traefik-dask-gateway-pack.dask-gateway",
-              # tls:// not tcp:// - scheduler comms are TLS+SNI passthrough.
-              proxy_address="tls://traefik-dask-gateway-pack.dask-gateway:8786",
-              auth=BasicAuth(password="ci-test-password"),
-          )
-          # new_cluster() blocks until the scheduler is running, so it already
-          # attests the scheduler at the API + proxy level. shutdown_on_close=False
-          # keeps the cluster alive for the kubectl resource attestation below.
-          cluster = gw.new_cluster(shutdown_on_close=False)
-          print("cluster:", cluster.name)
-          cluster.scale(1)
-          assert cluster.name in [c.name for c in gw.list_clusters()], "gateway did not list the cluster"
-          print("API OK: scheduler running, worker requested")
-          EOF
-          kubectl create configmap ci-client-script -n "${NAMESPACE}" \
-            --from-file=client.py=/tmp/client.py
-          kubectl run ci-dask-client -n "${NAMESPACE}" \
-            --image=ghcr.io/dask/dask-gateway:2026.3.0 \
-            --restart=Never \
-            --overrides='{"spec":{"containers":[{"name":"ci-dask-client","image":"ghcr.io/dask/dask-gateway:2026.3.0","command":["python","/scripts/client.py"],"volumeMounts":[{"name":"script","mountPath":"/scripts"}]}],"volumes":[{"name":"script","configMap":{"name":"ci-client-script"}}]}}'
-          kubectl wait pod/ci-dask-client -n "${NAMESPACE}" \
-            --for=jsonpath='{.status.phase}'=Succeeded --timeout=300s \
-            || { kubectl logs pod/ci-dask-client -n "${NAMESPACE}" || true; exit 1; }
-          kubectl logs pod/ci-dask-client -n "${NAMESPACE}"
-
-      - name: Attest scheduler + worker resources on the cluster
-        run: |
-          # Confirm the API request produced real k8s resources: a scheduler pod
-          # (Ready) and a worker pod (created). The worker may stay Pending on a
-          # constrained runner - we attest the controller created it, not that it
-          # schedules (that is capacity, not correctness).
-          kubectl get daskclusters -A -o wide
-          sched=$(kubectl get pods -n "${NAMESPACE}" -o name | grep dask-scheduler | head -1)
-          test -n "$sched" || { echo "no scheduler pod was created"; kubectl get pods -n "${NAMESPACE}"; exit 1; }
-          kubectl wait "$sched" -n "${NAMESPACE}" --for=condition=Ready --timeout=180s
-          for i in $(seq 1 24); do
-            kubectl get pods -n "${NAMESPACE}" -o name | grep -q dask-worker && break
+          # Public route: health answers without OIDC. Envoy needs a moment
+          # to program a route the operator has just created.
+          for _ in $(seq 1 30); do
+            code=$(status /api/health)
+            [ "$code" = "200" ] && break
             sleep 5
           done
-          kubectl get pods -n "${NAMESPACE}" -o name | grep -q dask-worker \
-            || { echo "no worker pod was created after scale(1)"; kubectl get pods -n "${NAMESPACE}"; exit 1; }
-          echo "attested: scheduler pod Ready + worker pod created"
-          kubectl get pods -n "${NAMESPACE}" -o wide
+          test "$code" = "200" || { echo "expected 200 on /api/health, got $code"; exit 1; }
+
+          # Public at the gateway is not public at the app: dask-gateway's own
+          # authenticator must refuse a request that carries no credentials.
+          code=$(status /api/v1/clusters/)
+          test "$code" = "401" || { echo "expected 401 on /api/v1/clusters/, got $code"; exit 1; }
+
+          # Root route: redirects to Keycloak (operator SecurityPolicy).
+          loc=$(curl -ks -o /dev/null -w '%{redirect_url}' \
+            --resolve "${host}:443:${GATEWAY}" "https://${host}/")
+          echo "redirect: $loc"
+          echo "$loc" | grep -q "keycloak.${DOMAIN}/realms/nebari/protocol/openid-connect/auth" \
+            || { echo "/ did not redirect to Keycloak"; exit 1; }
+
+      # Request a cluster and one worker, and leave them running for the
+      # attestation below. No compute here: the platform leaves little room on
+      # a stock runner, and test.yaml runs real tasks.
+      - name: Request a cluster and a worker through the gateway
+        env:
+          # Release name "dask-gateway-pack" contains "dask-gateway", so the
+          # subchart Traefik Service is traefik-dask-gateway-pack.
+          GATEWAY_ADDRESS: http://traefik-dask-gateway-pack.dask-gateway
+          PROXY_ADDRESS: tls://traefik-dask-gateway-pack.dask-gateway:8786
+          AUTH_TYPE: simple
+          PASSWORD: ci-test-password
+          KEEP_CLUSTER: "true"
+        run: tests/e2e/run-client.sh "$NAMESPACE" dg-client
+
+      - name: Attest the scheduler and worker pods
+        run: |
+          # The scheduler must be Ready. The worker only has to exist: whether
+          # it schedules on this runner is capacity, not correctness.
+          kubectl get daskclusters -A -o wide
+          sched=$(kubectl get pods -n "$NAMESPACE" -o name | grep dask-scheduler | head -1)
+          test -n "$sched" || { echo "no scheduler pod was created"; exit 1; }
+          kubectl wait "$sched" -n "$NAMESPACE" --for=condition=Ready --timeout=180s
+          for _ in $(seq 1 24); do
+            kubectl get pods -n "$NAMESPACE" -o name | grep -q dask-worker && break
+            sleep 5
+          done
+          kubectl get pods -n "$NAMESPACE" -o name | grep -q dask-worker \
+            || { echo "no worker pod was created after scale(1)"; exit 1; }
+          kubectl get pods -n "$NAMESPACE" -o wide
 
       - name: Debug info on failure
         if: failure()
         run: |
+          tests/e2e/debug.sh "$NAMESPACE"
           echo "=== NebariApps ==="
           kubectl get nebariapp -A -o yaml || true
-          echo "=== ArgoCD Applications ==="
+          echo "=== Argo CD Applications ==="
           kubectl get applications -n argocd -o wide || true
           echo "=== Routes / SecurityPolicies ==="
-          kubectl get httproute -A || true
-          kubectl get securitypolicy -A || true
-          echo "=== DaskClusters / Traefik routes ==="
-          kubectl get daskclusters -A -o yaml || true
-          kubectl get ingressroute,ingressroutetcp -n "${NAMESPACE}" || true
-          echo "=== Controller / Traefik logs ==="
-          kubectl logs -n "${NAMESPACE}" -l app.kubernetes.io/component=controller --tail=200 || true
-          kubectl logs -n "${NAMESPACE}" -l app.kubernetes.io/component=traefik --tail=100 || true
+          kubectl get httproute,securitypolicy -A || true
           echo "=== Operator logs ==="
           kubectl logs -n nebari-operator-system deploy/nebari-operator-controller-manager --tail=100 || true
-          echo "=== Pods / events ==="
-          kubectl get pods -A || true
-          kubectl get events -n "${NAMESPACE}" --sort-by=.lastTimestamp | tail -50 || true
-
-      - name: Cleanup
-        if: always()
-        run: |
-          k3d cluster delete ${{ steps.sandbox.outputs.cluster-name }} || true
-          docker network rm ${{ steps.sandbox.outputs.network-name }} 2>/dev/null || true

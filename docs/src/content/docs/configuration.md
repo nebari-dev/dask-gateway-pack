@@ -109,17 +109,16 @@ dask-gateway:
 ```yaml
     backend:
       image:
-        # quay.io/nebari/dask-gateway-pack-cluster (the pixi-locked first-party
-        # image) is an UNPUBLISHED placeholder today and pulls into
-        # ImagePullBackOff. Until the pack ships its first cluster-image
-        # release, override to the upstream stock image:
+        # Default: the upstream image, at the subchart's version.
         name: ghcr.io/dask/dask-gateway
         tag: "2026.3.0"
 ```
 
-Once published, the first-party image is built from `images/cluster/pixi.toml`,
-the pack's source of truth for the dask/distributed/dask-gateway version
-triplet. See
+The pack also builds its own image from `images/cluster/pixi.toml`, which
+adds `numpy`, `pandas` and `pyarrow`. It is not the default yet, because it
+drops the scheduler connection when a task is submitted as the first worker
+joins. Whichever image you use, client environments must carry the same
+dask/distributed/dask-gateway versions. See
 [Using from the Data Science Pack](/consuming-from-data-science-pack/#matching-client-and-worker-versions).
 
 ### Cluster options exposed to users
