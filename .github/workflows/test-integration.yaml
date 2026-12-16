@@ -68,6 +68,15 @@ jobs:
           target-revision: ${{ github.sha }}
           wait-timeout: "900"
 
+      # The action's wait can return before the pods exist and before Envoy
+      # has programmed the routes, so wait for the workloads here.
+      - name: Wait for the gateway workloads
+        run: |
+          kubectl wait nebariapp --all -n "$NAMESPACE" --for=condition=Ready --timeout=300s
+          for deploy in $(kubectl get deploy -n "$NAMESPACE" -o name); do
+            kubectl rollout status "$deploy" -n "$NAMESPACE" --timeout=300s
+          done
+
       - name: Show what the operator created
         run: |
           kubectl get nebariapp -n "$NAMESPACE" -o wide
@@ -84,8 +93,13 @@ jobs:
               --resolve "${host}:443:${GATEWAY}" "https://${host}$1"
           }
 
-          # Public route: health answers without OIDC.
-          code=$(status /api/health)
+          # Public route: health answers without OIDC. Envoy needs a moment
+          # to program a route the operator has just created.
+          for _ in $(seq 1 30); do
+            code=$(status /api/health)
+            [ "$code" = "200" ] && break
+            sleep 5
+          done
           test "$code" = "200" || { echo "expected 200 on /api/health, got $code"; exit 1; }
 
           # Public at the gateway is not public at the app: dask-gateway's own
